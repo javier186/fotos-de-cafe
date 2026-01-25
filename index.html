@@ -1,247 +1,547 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-    <meta charset="UTF-8" />
-    <title>Contador de Café por OCR</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-
-    <!-- React -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calculadora OCR de Imágenes</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
-
-    <!-- Babel -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
-
-    <!-- OCR -->
-    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-
-    <!-- Excel -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-
-    <!-- Tailwind -->
+    <script src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'></script>
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-gray-100">
-<div id="root"></div>
-
-<script type="text/babel">
-
-/* ===============================
-   STORAGE (localStorage)
-================================ */
-window.storage = {
-    async get(key) {
-        const value = localStorage.getItem(key);
-        return value ? JSON.parse(value) : null;
-    },
-    async set(key, value) {
-        localStorage.setItem(key, JSON.stringify(value));
-    },
-    async delete(key) {
-        localStorage.removeItem(key);
-    },
-    async list(prefix) {
-        return Object.keys(localStorage)
-            .filter(k => k.startsWith(prefix))
-            .map(k => JSON.parse(localStorage.getItem(k)));
-    }
-};
-
-/* ===============================
-   COMPONENTE PRINCIPAL
-================================ */
-function App() {
-
-    const [imageStart, setImageStart] = React.useState(null);
-    const [imageEnd, setImageEnd] = React.useState(null);
-    const [previewStart, setPreviewStart] = React.useState(null);
-    const [previewEnd, setPreviewEnd] = React.useState(null);
-    const [name, setName] = React.useState("");
-    const [loading, setLoading] = React.useState(false);
-    const [status, setStatus] = React.useState("");
-    const [error, setError] = React.useState("");
-    const [records, setRecords] = React.useState([]);
-    const [view, setView] = React.useState("form");
-
-    /* ===============================
-       OCR → CONTADOR PRINCIPAL
-    ================================ */
-    const extractCounter = async (image) => {
-        const { data: { text } } = await Tesseract.recognize(image, "eng");
-
-        const matches = text.match(/\d+/g) || [];
-        const numbers = matches.map(n => parseInt(n, 10));
-
-        if (numbers.length === 0) {
-            throw new Error("No se detectaron números en la imagen");
-        }
-
-        return Math.max(...numbers);
-    };
-
-    /* ===============================
-       PROCESAR IMÁGENES
-    ================================ */
-    const process = async () => {
-        setError("");
-        if (!name || !previewStart || !previewEnd) {
-            setError("Completa todos los campos");
-            return;
-        }
-
-        try {
-            setLoading(true);
-            setStatus("Leyendo contador inicial...");
-            const start = await extractCounter(previewStart);
-
-            setStatus("Leyendo contador final...");
-            const end = await extractCounter(previewEnd);
-
-            if (end < start) {
-                throw new Error("El contador final es menor al inicial");
+<body>
+    <div id="root"></div>
+    
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+        
+        // Simular window.storage con localStorage
+        window.storage = {
+            async get(key, shared) {
+                try {
+                    const value = localStorage.getItem(key);
+                    return value ? { key, value, shared } : null;
+                } catch (err) {
+                    throw new Error('Key not found');
+                }
+            },
+            async set(key, value, shared) {
+                localStorage.setItem(key, value);
+                return { key, value, shared };
+            },
+            async delete(key, shared) {
+                localStorage.removeItem(key);
+                return { key, deleted: true, shared };
+            },
+            async list(prefix, shared) {
+                const keys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const key = localStorage.key(i);
+                    if (key.startsWith(prefix)) {
+                        keys.push(key);
+                    }
+                }
+                return { keys, prefix, shared };
             }
+        };
 
-            const coffees = end - start;
+        function ImageOCRCalculator() {
+            const [image1, setImage1] = useState(null);
+            const [image2, setImage2] = useState(null);
+            const [preview1, setPreview1] = useState(null);
+            const [preview2, setPreview2] = useState(null);
+            const [userName, setUserName] = useState('');
+            const [processing, setProcessing] = useState(false);
+            const [error, setError] = useState(null);
+            const [success, setSuccess] = useState(false);
+            const [allRecords, setAllRecords] = useState([]);
+            const [viewMode, setViewMode] = useState('submit');
+            const [loading, setLoading] = useState(false);
+            const [processingStatus, setProcessingStatus] = useState('');
 
-            const record = {
-                id: Date.now(),
-                name,
-                date: new Date().toLocaleString(),
-                start,
-                end,
-                coffees
+            const loadAllRecords = async () => {
+                setLoading(true);
+                try {
+                    const keys = await window.storage.list('record:', true);
+                    if (keys && keys.keys) {
+                        const records = [];
+                        for (const key of keys.keys) {
+                            const result = await window.storage.get(key, true);
+                            if (result) {
+                                records.push(JSON.parse(result.value));
+                            }
+                        }
+                        records.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+                        setAllRecords(records);
+                    }
+                } catch (err) {
+                    console.error('Error al cargar registros:', err);
+                }
+                setLoading(false);
             };
 
-            await window.storage.set("record:" + record.id, record);
-            alert("Registro guardado correctamente ☕");
+            useEffect(() => {
+                if (viewMode === 'view') {
+                    loadAllRecords();
+                }
+            }, [viewMode]);
 
-            setPreviewStart(null);
-            setPreviewEnd(null);
-            setName("");
+            const handleImageUpload = (e, imageNumber) => {
+                const file = e.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onload = (event) => {
+                        const dataUrl = event.target.result;
+                        if (imageNumber === 1) {
+                            setImage1(file);
+                            setPreview1(dataUrl);
+                        } else {
+                            setImage2(file);
+                            setPreview2(dataUrl);
+                        }
+                    };
+                    reader.readAsDataURL(file);
+                }
+            };
 
-        } catch (e) {
-            setError(e.message);
-        } finally {
-            setLoading(false);
-            setStatus("");
+            const clearImage = (imageNumber) => {
+                if (imageNumber === 1) {
+                    setImage1(null);
+                    setPreview1(null);
+                } else {
+                    setImage2(null);
+                    setPreview2(null);
+                }
+            };
+
+            const extractNumbersFromImage = async (imageDataUrl, imageNumber) => {
+                try {
+                    setProcessingStatus(`Procesando imagen ${imageNumber}...`);
+                    
+                    const { data: { text } } = await Tesseract.recognize(
+                        imageDataUrl,
+                        'eng',
+                        {
+                            logger: m => {
+                                if (m.status === 'recognizing text') {
+                                    setProcessingStatus(`Imagen ${imageNumber}: ${Math.round(m.progress * 100)}%`);
+                                }
+                            }
+                        }
+                    );
+
+                    // Extraer todos los números del texto
+                    const numbers = [];
+                    const regex = /-?\d+\.?\d*/g;
+                    let match;
+                    
+                    while ((match = regex.exec(text)) !== null) {
+                        const num = parseFloat(match[0]);
+                        if (!isNaN(num)) {
+                            numbers.push(num);
+                        }
+                    }
+
+                    console.log(`Números encontrados en imagen ${imageNumber}:`, numbers);
+                    return numbers;
+                } catch (err) {
+                    console.error("Error al procesar imagen:", err);
+                    throw new Error(`Error al procesar imagen ${imageNumber}`);
+                }
+            };
+
+            const processImages = async () => {
+                if (!userName.trim()) {
+                    setError("Por favor, ingresa tu nombre");
+                    return;
+                }
+                
+                if (!image1 || !image2) {
+                    setError("Por favor, carga ambas imágenes");
+                    return;
+                }
+
+                setProcessing(true);
+                setError(null);
+                setSuccess(false);
+                setProcessingStatus('Iniciando...');
+
+                try {
+                    const numbers1 = await extractNumbersFromImage(preview1, 1);
+                    const numbers2 = await extractNumbersFromImage(preview2, 2);
+
+                    if (numbers1.length === 0 && numbers2.length === 0) {
+                        throw new Error("No se encontraron números en ninguna imagen. Asegúrate de que las imágenes contengan números claros y legibles.");
+                    }
+
+                    if (numbers1.length === 0) {
+                        throw new Error("No se encontraron números en la Imagen 1");
+                    }
+
+                    if (numbers2.length === 0) {
+                        throw new Error("No se encontraron números en la Imagen 2");
+                    }
+
+                    setProcessingStatus('Calculando diferencias...');
+
+                    const calculations = [];
+                    const maxLength = Math.max(numbers1.length, numbers2.length);
+
+                    for (let i = 0; i < maxLength; i++) {
+                        const num1 = numbers1[i] || 0;
+                        const num2 = numbers2[i] || 0;
+                        calculations.push({
+                            posicion: i + 1,
+                            imagen1: num1,
+                            imagen2: num2,
+                            diferencia: num1 - num2
+                        });
+                    }
+
+                    const record = {
+                        id: Date.now(),
+                        timestamp: new Date().toISOString(),
+                        userName: userName.trim(),
+                        results: calculations,
+                        totalDifference: calculations.reduce((sum, row) => sum + row.diferencia, 0)
+                    };
+
+                    await window.storage.set(`record:${record.id}`, JSON.stringify(record), true);
+                    
+                    setSuccess(true);
+                    setImage1(null);
+                    setImage2(null);
+                    setPreview1(null);
+                    setPreview2(null);
+                    setUserName('');
+                    setProcessingStatus('');
+                    
+                    setTimeout(() => setSuccess(false), 5000);
+                } catch (err) {
+                    setError(err.message);
+                    setProcessingStatus('');
+                } finally {
+                    setProcessing(false);
+                }
+            };
+
+            const deleteRecord = async (recordId) => {
+                if (confirm('¿Estás seguro de eliminar este registro?')) {
+                    try {
+                        await window.storage.delete(`record:${recordId}`, true);
+                        await loadAllRecords();
+                    } catch (err) {
+                        console.error('Error al eliminar:', err);
+                    }
+                }
+            };
+
+            const exportAllToExcel = () => {
+                if (allRecords.length === 0) return;
+
+                const flatData = [];
+                allRecords.forEach(record => {
+                    record.results.forEach(row => {
+                        flatData.push({
+                            Usuario: record.userName,
+                            Fecha: new Date(record.timestamp).toLocaleString('es-ES'),
+                            Posición: row.posicion,
+                            Imagen1: row.imagen1,
+                            Imagen2: row.imagen2,
+                            Diferencia: row.diferencia
+                        });
+                    });
+                });
+
+                const worksheet = XLSX.utils.json_to_sheet(flatData);
+                const workbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(workbook, worksheet, "Todos los Registros");
+
+                XLSX.writeFile(workbook, `registros_completos_${new Date().toISOString().split('T')[0]}.xlsx`);
+            };
+
+            const clearAllRecords = async () => {
+                if (confirm('⚠️ ¿Estás seguro de eliminar TODOS los registros del día? Esta acción no se puede deshacer.')) {
+                    try {
+                        const keys = await window.storage.list('record:', true);
+                        if (keys && keys.keys) {
+                            for (const key of keys.keys) {
+                                await window.storage.delete(key, true);
+                            }
+                            setAllRecords([]);
+                        }
+                    } catch (err) {
+                        console.error('Error al limpiar registros:', err);
+                    }
+                }
+            };
+
+            if (viewMode === 'view') {
+                return (
+                    <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4 md:p-8">
+                        <div className="max-w-7xl mx-auto">
+                            <div className="bg-white rounded-2xl shadow-xl p-4 md:p-8">
+                                <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
+                                    <div>
+                                        <h1 className="text-2xl md:text-4xl font-bold text-gray-800 mb-2">Vista de Administrador</h1>
+                                        <p className="text-gray-600">Registros del día: {allRecords.length} personas</p>
+                                    </div>
+                                    <button
+                                        onClick={() => setViewMode('submit')}
+                                        className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-colors w-full md:w-auto"
+                                    >
+                                        Volver a Captura
+                                    </button>
+                                </div>
+
+                                <div className="flex flex-col md:flex-row gap-4 mb-6">
+                                    <button
+                                        onClick={exportAllToExcel}
+                                        disabled={allRecords.length === 0}
+                                        className="bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        📥 Descargar Excel
+                                    </button>
+                                    
+                                    <button
+                                        onClick={loadAllRecords}
+                                        className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-colors"
+                                    >
+                                        🔄 Actualizar
+                                    </button>
+
+                                    <button
+                                        onClick={clearAllRecords}
+                                        disabled={allRecords.length === 0}
+                                        className="bg-red-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-red-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        🗑️ Limpiar Todos
+                                    </button>
+                                </div>
+
+                                {loading ? (
+                                    <div className="text-center py-12">
+                                        <p className="text-gray-500">Cargando registros...</p>
+                                    </div>
+                                ) : allRecords.length === 0 ? (
+                                    <div className="text-center py-12">
+                                        <p className="text-6xl mb-4">👥</p>
+                                        <p className="text-gray-500">No hay registros todavía</p>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-6">
+                                        {allRecords.map((record) => (
+                                            <div key={record.id} className="bg-gray-50 rounded-xl p-4 md:p-6 border border-gray-200">
+                                                <div className="flex justify-between items-start mb-4">
+                                                    <div>
+                                                        <h3 className="text-lg md:text-xl font-bold text-gray-800">{record.userName}</h3>
+                                                        <p className="text-xs md:text-sm text-gray-500">
+                                                            {new Date(record.timestamp).toLocaleString('es-ES')}
+                                                        </p>
+                                                    </div>
+                                                    <button
+                                                        onClick={() => deleteRecord(record.id)}
+                                                        className="bg-red-500 text-white px-3 py-2 rounded-lg hover:bg-red-600 transition-colors text-sm"
+                                                    >
+                                                        🗑️
+                                                    </button>
+                                                </div>
+                                                
+                                                <div className="overflow-x-auto">
+                                                    <table className="w-full border-collapse text-xs md:text-sm">
+                                                        <thead>
+                                                            <tr className="bg-gray-100">
+                                                                <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Pos.</th>
+                                                                <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Img 1</th>
+                                                                <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Img 2</th>
+                                                                <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Diferencia</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {record.results.map((row, idx) => (
+                                                                <tr key={idx} className="hover:bg-gray-50">
+                                                                    <td className="border border-gray-300 px-2 md:px-3 py-2">{row.posicion}</td>
+                                                                    <td className="border border-gray-300 px-2 md:px-3 py-2">{row.imagen1}</td>
+                                                                    <td className="border border-gray-300 px-2 md:px-3 py-2">{row.imagen2}</td>
+                                                                    <td className="border border-gray-300 px-2 md:px-3 py-2 font-semibold">
+                                                                        {row.diferencia}
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                            <tr className="bg-blue-50 font-bold">
+                                                                <td colSpan="3" className="border border-gray-300 px-2 md:px-3 py-2 text-right">
+                                                                    Total:
+                                                                </td>
+                                                                <td className="border border-gray-300 px-2 md:px-3 py-2">
+                                                                    {record.totalDifference}
+                                                                </td>
+                                                            </tr>
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4 md:p-8">
+                    <div className="max-w-6xl mx-auto">
+                        <div className="bg-white rounded-2xl shadow-xl p-4 md:p-8">
+                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
+                                <div className="text-center md:text-left flex-1">
+                                    <h1 className="text-2xl md:text-4xl font-bold text-gray-800 mb-2">
+                                        Calculadora OCR de Imágenes
+                                    </h1>
+                                    <p className="text-sm md:text-base text-gray-600">
+                                        Sube tus dos imágenes con números y registra tu información
+                                    </p>
+                                </div>
+                                <button
+                                    onClick={() => setViewMode('view')}
+                                    className="bg-purple-600 text-white px-6 py-3 rounded-lg hover:bg-purple-700 transition-colors w-full md:w-auto"
+                                >
+                                    👁️ Ver Registros
+                                </button>
+                            </div>
+
+                            <div className="mb-6">
+                                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                    Tu Nombre *
+                                </label>
+                                <input
+                                    type="text"
+                                    value={userName}
+                                    onChange={(e) => setUserName(e.target.value)}
+                                    placeholder="Ingresa tu nombre"
+                                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base md:text-lg"
+                                />
+                            </div>
+
+                            <div className="grid md:grid-cols-2 gap-6 mb-8">
+                                <div className="border-2 border-dashed border-gray-300 rounded-xl p-4 md:p-6 hover:border-blue-400 transition-colors">
+                                    <div className="text-center">
+                                        <h3 className="text-base md:text-lg font-semibold text-gray-700 mb-4">
+                                            📸 Imagen 1 (Minuendo)
+                                        </h3>
+                                        
+                                        {!preview1 ? (
+                                            <label className="cursor-pointer">
+                                                <div className="flex flex-col items-center gap-3 py-8">
+                                                    <p className="text-4xl md:text-5xl">⬆️</p>
+                                                    <span className="text-xs md:text-sm text-gray-500">Click para subir imagen</span>
+                                                </div>
+                                                <input
+                                                    type="file"
+                                                    accept="image/*"
+                                                    capture="environment"
+                                                    onChange={(e) => handleImageUpload(e, 1)}
+                                                    className="hidden"
+                                                />
+                                            </label>
+                                        ) : (
+                                            <div className="relative">
+                                                <img src={preview1} alt="Preview 1" className="w-full h-48 object-contain rounded-lg" />
+                                                <button
+                                                    onClick={() => clearImage(1)}
+                                                    className="absolute top-2 right-2 bg-red-500 text-white px-3 py-2 rounded-full hover:bg-red-600 transition-colors"
+                                                >
+                                                    ❌
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="border-2 border-dashed border-gray-300 rounded-xl p-4 md:p-6 hover:border-blue-400 transition-colors">
+                                    <div className="text-center">
+                                        <h3 className="text-base md:text-lg font-semibold text-gray-700 mb-4">
+                                            📸 Imagen 2 (Sustraendo)
+                                        </h3>
+                                        
+                                        {!preview2 ? (
+                                            <label className="cursor-pointer">
+                                                <div className="flex flex-col items-center gap-3 py-8">
+                                                    <p className="text-4xl md:text-5xl">⬆️</p>
+                                                    <span className="text-xs md:text-sm text-gray-500">Click para subir imagen</span>
+                                                </div>
+                                                <input
+                                                    type="file"
+                                                    accept="image/*"
+                                                    capture="environment"
+                                                    onChange={(e) => handleImageUpload(e, 2)}
+                                                    className="hidden"
+                                                />
+                                            </label>
+                                        ) : (
+                                            <div className="relative">
+                                                <img src={preview2} alt="Preview 2" className="w-full h-48 object-contain rounded-lg" />
+                                                <button
+                                                    onClick={() => clearImage(2)}
+                                                    className="absolute top-2 right-2 bg-red-500 text-white px-3 py-2 rounded-full hover:bg-red-600 transition-colors"
+                                                >
+                                                    ❌
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {processing && processingStatus && (
+                                <div className="bg-blue-50 border border-blue-200 text-blue-700 px-6 py-4 rounded-xl mb-6">
+                                    <p className="font-semibold">⏳ {processingStatus}</p>
+                                    <p className="text-sm">Esto puede tardar unos segundos...</p>
+                                </div>
+                            )}
+
+                            <div className="flex justify-center mb-8">
+                                <button
+                                    onClick={processImages}
+                                    disabled={!image1 || !image2 || !userName.trim() || processing}
+                                    className="bg-blue-600 text-white px-6 md:px-8 py-3 md:py-4 rounded-xl font-semibold text-base md:text-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors shadow-lg w-full md:w-auto"
+                                >
+                                    {processing ? "⏳ Procesando..." : "🚀 Registrar Información"}
+                                </button>
+                            </div>
+
+                            {error && (
+                                <div className="bg-red-50 border border-red-200 text-red-700 px-6 py-4 rounded-xl mb-6">
+                                    <p className="font-semibold">❌ Error:</p>
+                                    <p className="text-sm">{error}</p>
+                                </div>
+                            )}
+
+                            {success && (
+                                <div className="bg-green-50 border border-green-200 text-green-700 px-6 py-4 rounded-xl mb-6">
+                                    <p className="font-semibold">✅ Registro guardado exitosamente</p>
+                                    <p className="text-sm">Tu información ha sido almacenada correctamente</p>
+                                </div>
+                            )}
+
+                            <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 px-6 py-4 rounded-xl">
+                                <p className="font-semibold text-sm">💡 Consejos para mejores resultados:</p>
+                                <ul className="text-xs md:text-sm mt-2 space-y-1">
+                                    <li>• Asegúrate de que los números sean claros y legibles</li>
+                                    <li>• Usa buena iluminación al tomar las fotos</li>
+                                    <li>• Evita sombras sobre los números</li>
+                                    <li>• La imagen puede tardar 5-10 segundos en procesarse</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
         }
-    };
 
-    /* ===============================
-       CARGAR REGISTROS
-    ================================ */
-    const loadRecords = async () => {
-        const data = await window.storage.list("record:");
-        setRecords(data.sort((a,b) => b.id - a.id));
-    };
-
-    /* ===============================
-       EXPORTAR EXCEL
-    ================================ */
-    const exportExcel = () => {
-        const ws = XLSX.utils.json_to_sheet(records);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Cafés");
-        XLSX.writeFile(wb, "cafes_del_dia.xlsx");
-    };
-
-    /* ===============================
-       UI
-    ================================ */
-    if (view === "admin") {
-        React.useEffect(loadRecords, []);
-
-        return (
-            <div className="p-6">
-                <h1 className="text-2xl font-bold mb-4">📊 Registros</h1>
-
-                <button onClick={() => setView("form")}
-                    className="mb-4 bg-blue-600 text-white px-4 py-2 rounded">
-                    Volver
-                </button>
-
-                <button onClick={exportExcel}
-                    className="mb-4 ml-4 bg-green-600 text-white px-4 py-2 rounded">
-                    Exportar Excel
-                </button>
-
-                <table className="w-full border">
-                    <thead className="bg-gray-200">
-                        <tr>
-                            <th>Nombre</th>
-                            <th>Fecha</th>
-                            <th>Inicio</th>
-                            <th>Final</th>
-                            <th>Cafés</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {records.map(r => (
-                            <tr key={r.id} className="text-center border">
-                                <td>{r.name}</td>
-                                <td>{r.date}</td>
-                                <td>{r.start}</td>
-                                <td>{r.end}</td>
-                                <td className="font-bold">{r.coffees}</td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
-        );
-    }
-
-    return (
-        <div className="max-w-xl mx-auto p-6 bg-white mt-10 rounded shadow">
-            <h1 className="text-2xl font-bold mb-4">☕ Contador Diario de Café</h1>
-
-            <input
-                className="border w-full p-2 mb-3"
-                placeholder="Nombre del operador"
-                value={name}
-                onChange={e => setName(e.target.value)}
-            />
-
-            <input type="file" accept="image/*"
-                onChange={e => {
-                    const r = new FileReader();
-                    r.onload = ev => setPreviewStart(ev.target.result);
-                    r.readAsDataURL(e.target.files[0]);
-                }} />
-
-            {previewStart && <img src={previewStart} className="my-2" />}
-
-            <input type="file" accept="image/*"
-                onChange={e => {
-                    const r = new FileReader();
-                    r.onload = ev => setPreviewEnd(ev.target.result);
-                    r.readAsDataURL(e.target.files[0]);
-                }} />
-
-            {previewEnd && <img src={previewEnd} className="my-2" />}
-
-            {status && <p className="text-blue-600">{status}</p>}
-            {error && <p className="text-red-600">{error}</p>}
-
-            <button
-                onClick={process}
-                disabled={loading}
-                className="bg-blue-600 text-white px-4 py-2 rounded w-full mt-4">
-                {loading ? "Procesando..." : "Calcular cafés"}
-            </button>
-
-            <button
-                onClick={() => setView("admin")}
-                className="mt-4 text-sm underline text-gray-600">
-                Ver registros
-            </button>
-        </div>
-    );
-}
-
-ReactDOM.render(<App />, document.getElementById("root"));
-</script>
+        ReactDOM.render(<ImageOCRCalculator />, document.getElementById('root'));
+    </script>
 </body>
 </html>
-
-
