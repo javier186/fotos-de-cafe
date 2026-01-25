@@ -60,6 +60,12 @@
             const [viewMode, setViewMode] = useState('submit');
             const [loading, setLoading] = useState(false);
             const [processingStatus, setProcessingStatus] = useState('');
+            const [isAdmin, setIsAdmin] = useState(false);
+            const [passwordInput, setPasswordInput] = useState('');
+            const [passwordError, setPasswordError] = useState('');
+            
+            // CAMBIA ESTA CONTRASEÑA POR LA QUE QUIERAS
+            const ADMIN_PASSWORD = 'admin123';
 
             const loadAllRecords = async () => {
                 setLoading(true);
@@ -82,11 +88,30 @@
                 setLoading(false);
             };
 
+            const handleAdminAccess = () => {
+                if (passwordInput === ADMIN_PASSWORD) {
+                    setIsAdmin(true);
+                    setViewMode('view');
+                    setPasswordError('');
+                    setPasswordInput('');
+                } else {
+                    setPasswordError('Contraseña incorrecta');
+                    setPasswordInput('');
+                }
+            };
+
+            const handleLogout = () => {
+                setIsAdmin(false);
+                setViewMode('submit');
+                setPasswordInput('');
+                setPasswordError('');
+            };
+
             useEffect(() => {
-                if (viewMode === 'view') {
+                if (viewMode === 'view' && isAdmin) {
                     loadAllRecords();
                 }
-            }, [viewMode]);
+            }, [viewMode, isAdmin]);
 
             const handleImageUpload = (e, imageNumber) => {
                 const file = e.target.files[0];
@@ -278,6 +303,59 @@
                 }
             };
 
+            if (viewMode === 'view' && !isAdmin) {
+                return (
+                    <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4 md:p-8 flex items-center justify-center">
+                        <div className="max-w-md w-full">
+                            <div className="bg-white rounded-2xl shadow-xl p-8">
+                                <div className="text-center mb-6">
+                                    <div className="text-6xl mb-4">🔒</div>
+                                    <h1 className="text-3xl font-bold text-gray-800 mb-2">Área de Administrador</h1>
+                                    <p className="text-gray-600">Ingresa la contraseña para continuar</p>
+                                </div>
+
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                            Contraseña
+                                        </label>
+                                        <input
+                                            type="password"
+                                            value={passwordInput}
+                                            onChange={(e) => setPasswordInput(e.target.value)}
+                                            onKeyPress={(e) => e.key === 'Enter' && handleAdminAccess()}
+                                            placeholder="Ingresa la contraseña"
+                                            className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-purple-500 focus:outline-none text-lg"
+                                            autoFocus
+                                        />
+                                    </div>
+
+                                    {passwordError && (
+                                        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
+                                            <p className="text-sm font-semibold">❌ {passwordError}</p>
+                                        </div>
+                                    )}
+
+                                    <button
+                                        onClick={handleAdminAccess}
+                                        className="w-full bg-purple-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-purple-700 transition-colors"
+                                    >
+                                        Acceder
+                                    </button>
+
+                                    <button
+                                        onClick={() => setViewMode('submit')}
+                                        className="w-full bg-gray-200 text-gray-700 px-6 py-3 rounded-lg font-semibold hover:bg-gray-300 transition-colors"
+                                    >
+                                        Volver
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
             if (viewMode === 'view') {
                 return (
                     <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4 md:p-8">
@@ -289,10 +367,10 @@
                                         <p className="text-gray-600">Registros del día: {allRecords.length} personas</p>
                                     </div>
                                     <button
-                                        onClick={() => setViewMode('submit')}
-                                        className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-colors w-full md:w-auto"
+                                        onClick={handleLogout}
+                                        className="bg-red-600 text-white px-6 py-3 rounded-lg hover:bg-red-700 transition-colors w-full md:w-auto"
                                     >
-                                        Volver a Captura
+                                        🚪 Cerrar Sesión
                                     </button>
                                 </div>
 
