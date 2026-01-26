@@ -4,1052 +4,229 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Calculadora OCR de Imágenes</title>
+
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-    <script src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
+
 <body>
-    <div id="root"></div>
-    
-    <script type="text/babel">
-        const { useState, useEffect, useCallback } = React;
-        
-        // ==================== CONFIGURACIÓN ====================
-        const CONFIG = {
-            // Hash SHA-256 de tu contraseña. Para generar uno nuevo:
-            // 1. Abre la consola del navegador (F12)
-            // 2. Ejecuta: await crypto.subtle.digest('SHA-256', new TextEncoder().encode('TU_CONTRASEÑA'))
-            //             .then(h => Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, '0')).join(''))
-            // 3. Copia el resultado y pégalo aquí
-            // Contraseña actual: "admin123"
-            PASSWORD_HASH: '240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9',
-            
-            STORAGE_PREFIX: 'record:',
-            EXCEL_FILENAME_PREFIX: 'registros_completos_'
-        };
+<div id="root"></div>
 
-        // ==================== UTILIDADES ====================
-        const utils = {
-            // Genera hash SHA-256 de un string
-            hashPassword: async (password) => {
-                const msgBuffer = new TextEncoder().encode(password);
-                const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-                const hashArray = Array.from(new Uint8Array(hashBuffer));
-                return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-            },
+<script type="text/babel">
+const { useState, useEffect } = React;
 
-            // Extrae números de un texto
-            extractNumbers: (text) => {
-                const numbers = [];
-                const regex = /-?\d+\.?\d*/g;
-                let match;
-                
-                while ((match = regex.exec(text)) !== null) {
-                    const num = parseFloat(match[0]);
-                    if (!isNaN(num)) {
-                        numbers.push(num);
-                    }
-                }
-                return numbers;
-            },
+/* ================= CONFIG ================= */
+const CONFIG = {
+    PASSWORD_HASH: '240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9',
+    STORAGE_PREFIX: 'record:',
+    MORNING_KEY: 'morning_record'
+};
 
-            // Formatea fecha a formato local
-            formatDate: (isoString) => {
-                return new Date(isoString).toLocaleString('es-ES');
-            },
+/* ================= UTIL ================= */
+const utils = {
+    extractNumbers(text) {
+        const matches = text.match(/-?\d+(\.\d+)?/g);
+        return matches ? matches.map(Number) : [];
+    }
+};
 
-            // Genera nombre de archivo único
-            generateFilename: (prefix) => {
-                return `${prefix}${new Date().toISOString().split('T')[0]}.xlsx`;
-            }
-        };
+/* ================= OCR ================= */
+const ocrService = {
+    async process(image, label, setStatus) {
+        setStatus(`Procesando ${label}...`);
+        const { data: { text }} = await Tesseract.recognize(image, 'eng', {
+            logger: m => m.status === 'recognizing text' &&
+                setStatus(`${label}: ${Math.round(m.progress * 100)}%`)
+        });
+        return utils.extractNumbers(text);
+    }
+};
 
-        // ==================== STORAGE ====================
-        const storage = {
-            async get(key, shared = true) {
-                try {
-                    const value = localStorage.getItem(key);
-                    return value ? { key, value, shared } : null;
-                } catch (err) {
-                    throw new Error('Key not found');
-                }
-            },
+/* ================= RECORD ================= */
+const recordService = {
+    calculate(a, b) {
+        const len = Math.max(a.length, b.length);
+        return Array.from({length: len}, (_, i) => ({
+            posicion: i + 1,
+            imagen1: a[i] || 0,
+            imagen2: b[i] || 0,
+            diferencia: (a[i] || 0) - (b[i] || 0)
+        }));
+    },
+    save(record) {
+        localStorage.setItem(CONFIG.STORAGE_PREFIX + record.id, JSON.stringify(record));
+    }
+};
 
-            async set(key, value, shared = true) {
-                localStorage.setItem(key, value);
-                return { key, value, shared };
-            },
-
-            async delete(key, shared = true) {
-                localStorage.removeItem(key);
-                return { key, deleted: true, shared };
-            },
-
-            async list(prefix, shared = true) {
-                const keys = [];
-                for (let i = 0; i < localStorage.length; i++) {
-                    const key = localStorage.key(i);
-                    if (key.startsWith(prefix)) {
-                        keys.push(key);
-                    }
-                }
-                return { keys, prefix, shared };
-            },
-
-            // Funciones para manejar registros pendientes
-            async savePendingMorning(userName, imageData, numbers) {
-                const pending = {
-                    userName,
-                    imageData,
-                    numbers,
-                    timestamp: new Date().toISOString()
-                };
-                localStorage.setItem('pending_morning', JSON.stringify(pending));
-            },
-
-            async getPendingMorning() {
-                const data = localStorage.getItem('pending_morning');
-                return data ? JSON.parse(data) : null;
-            },
-
-            async clearPendingMorning() {
-                localStorage.removeItem('pending_morning');
-            }
-        };
-
-        // ==================== OCR SERVICE ====================
-        const ocrService = {
-            async processImage(imageDataUrl, imageNumber, onProgress) {
-                try {
-                    onProgress(`Procesando imagen ${imageNumber}...`);
-                    
-                    const { data: { text } } = await Tesseract.recognize(
-                        imageDataUrl,
-                        'eng',
-                        {
-                            logger: (m) => {
-                                if (m.status === 'recognizing text') {
-                                    const progress = Math.round(m.progress * 100);
-                                    onProgress(`Imagen ${imageNumber}: ${progress}%`);
-                                }
-                            }
-                        }
-                    );
-
-                    const numbers = utils.extractNumbers(text);
-                    console.log(`Números encontrados en imagen ${imageNumber}:`, numbers);
-                    
-                    return numbers;
-                } catch (err) {
-                    console.error("Error al procesar imagen:", err);
-                    throw new Error(`Error al procesar imagen ${imageNumber}`);
-                }
-            }
-        };
-
-        // ==================== EXCEL SERVICE ====================
-        const excelService = {
-            exportRecords(records) {
-                if (records.length === 0) return;
-
-                const flatData = [];
-                records.forEach(record => {
-                    record.results.forEach(row => {
-                        flatData.push({
-                            Usuario: record.userName,
-                            Fecha: utils.formatDate(record.timestamp),
-                            Posición: row.posicion,
-                            Imagen1: row.imagen1,
-                            Imagen2: row.imagen2,
-                            Diferencia: row.diferencia
-                        });
-                    });
-                });
-
-                const worksheet = XLSX.utils.json_to_sheet(flatData);
-                const workbook = XLSX.utils.book_new();
-                XLSX.utils.book_append_sheet(workbook, worksheet, "Todos los Registros");
-
-                XLSX.writeFile(workbook, utils.generateFilename(CONFIG.EXCEL_FILENAME_PREFIX));
-            }
-        };
-
-        // ==================== RECORD SERVICE ====================
-        const recordService = {
-            async loadAll() {
-                const keys = await storage.list(CONFIG.STORAGE_PREFIX, true);
-                if (!keys || !keys.keys) return [];
-
-                const records = [];
-                for (const key of keys.keys) {
-                    const result = await storage.get(key, true);
-                    if (result) {
-                        records.push(JSON.parse(result.value));
-                    }
-                }
-
-                return records.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-            },
-
-            async save(record) {
-                const key = `${CONFIG.STORAGE_PREFIX}${record.id}`;
-                await storage.set(key, JSON.stringify(record), true);
-            },
-
-            async delete(recordId) {
-                const key = `${CONFIG.STORAGE_PREFIX}${recordId}`;
-                await storage.delete(key, true);
-            },
-
-            async deleteAll() {
-                const keys = await storage.list(CONFIG.STORAGE_PREFIX, true);
-                if (keys && keys.keys) {
-                    for (const key of keys.keys) {
-                        await storage.delete(key, true);
-                    }
-                }
-            },
-
-            createRecord(userName, calculations) {
-                return {
-                    id: Date.now(),
-                    timestamp: new Date().toISOString(),
-                    userName: userName.trim(),
-                    results: calculations,
-                    totalDifference: calculations.reduce((sum, row) => sum + row.diferencia, 0)
-                };
-            },
-
-            calculateDifferences(numbers1, numbers2) {
-                const calculations = [];
-                const maxLength = Math.max(numbers1.length, numbers2.length);
-
-                for (let i = 0; i < maxLength; i++) {
-                    const num1 = numbers1[i] || 0;
-                    const num2 = numbers2[i] || 0;
-                    calculations.push({
-                        posicion: i + 1,
-                        imagen1: num1,
-                        imagen2: num2,
-                        diferencia: num1 - num2
-                    });
-                }
-
-                return calculations;
-            }
-        };
-
-        // ==================== CUSTOM HOOKS ====================
-        const useImageUpload = () => {
-            const [image, setImage] = useState(null);
-            const [preview, setPreview] = useState(null);
-
-            const handleUpload = useCallback((file) => {
-                if (!file) return;
-
-                const reader = new FileReader();
-                reader.onload = (event) => {
-                    setImage(file);
-                    setPreview(event.target.result);
-                };
-                reader.readAsDataURL(file);
-            }, []);
-
-            const clear = useCallback(() => {
-                setImage(null);
-                setPreview(null);
-            }, []);
-
-            return { image, preview, handleUpload, clear };
-        };
-
-        const useAuth = () => {
-            const [isAdmin, setIsAdmin] = useState(false);
-            const [passwordInput, setPasswordInput] = useState('');
-            const [passwordError, setPasswordError] = useState('');
-
-            const login = useCallback(async () => {
-                const hash = await utils.hashPassword(passwordInput);
-                
-                if (hash === CONFIG.PASSWORD_HASH) {
-                    setIsAdmin(true);
-                    setPasswordError('');
-                    setPasswordInput('');
-                    return true;
-                } else {
-                    setPasswordError('Contraseña incorrecta');
-                    setPasswordInput('');
-                    return false;
-                }
-            }, [passwordInput]);
-
-            const logout = useCallback(() => {
-                setIsAdmin(false);
-                setPasswordInput('');
-                setPasswordError('');
-            }, []);
-
-            return {
-                isAdmin,
-                passwordInput,
-                setPasswordInput,
-                passwordError,
-                login,
-                logout
-            };
-        };
-
-        // ==================== COMPONENTES ====================
-        function LoginScreen({ passwordInput, setPasswordInput, passwordError, onLogin, onBack }) {
-            return (
-                <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4 md:p-8 flex items-center justify-center">
-                    <div className="max-w-md w-full">
-                        <div className="bg-white rounded-2xl shadow-xl p-8">
-                            <div className="text-center mb-6">
-                                <div className="text-6xl mb-4">🔒</div>
-                                <h1 className="text-3xl font-bold text-gray-800 mb-2">Área de Administrador</h1>
-                                <p className="text-gray-600">Ingresa la contraseña para continuar</p>
-                            </div>
-
-                            <div className="space-y-4">
-                                <div>
-                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                        Contraseña
-                                    </label>
-                                    <input
-                                        type="password"
-                                        value={passwordInput}
-                                        onChange={(e) => setPasswordInput(e.target.value)}
-                                        onKeyPress={(e) => e.key === 'Enter' && onLogin()}
-                                        placeholder="Ingresa la contraseña"
-                                        className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-purple-500 focus:outline-none text-lg"
-                                        autoFocus
-                                    />
-                                </div>
-
-                                {passwordError && (
-                                    <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
-                                        <p className="text-sm font-semibold">❌ {passwordError}</p>
-                                    </div>
-                                )}
-
-                                <button
-                                    onClick={onLogin}
-                                    className="w-full bg-purple-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-purple-700 transition-colors"
-                                >
-                                    Acceder
-                                </button>
-
-                                <button
-                                    onClick={onBack}
-                                    className="w-full bg-gray-200 text-gray-700 px-6 py-3 rounded-lg font-semibold hover:bg-gray-300 transition-colors"
-                                >
-                                    Volver
-                                </button>
-                            </div>
-                        </div>
-                    </div>
+/* ================= IMAGE UPLOAD ================= */
+function ImageUploadBox({ title, preview, onUpload, onClear }) {
+    return (
+        <div className="border-2 border-dashed border-gray-300 rounded-xl p-6">
+            <h3 className="font-semibold text-center mb-4">{title}</h3>
+            {!preview ? (
+                <label className="cursor-pointer block text-center py-10">
+                    ⬆️ Subir imagen
+                    <input type="file" accept="image/*"
+                        onChange={e => onUpload(e.target.files[0])} hidden />
+                </label>
+            ) : (
+                <div className="relative">
+                    <img src={preview} className="w-full h-48 object-contain rounded-lg"/>
+                    <button onClick={onClear}
+                        className="absolute top-2 right-2 bg-red-500 text-white px-3 py-1 rounded-full">
+                        ❌
+                    </button>
                 </div>
-            );
+            )}
+        </div>
+    );
+}
+
+/* ================= APP ================= */
+function ImageOCRCalculator() {
+
+    const [userName, setUserName] = useState('');
+    const [hasMorning, setHasMorning] = useState(false);
+    const [morningData, setMorningData] = useState(null);
+    const [image1, setImage1] = useState(null);
+    const [image2, setImage2] = useState(null);
+    const [processing, setProcessing] = useState(false);
+    const [status, setStatus] = useState('');
+    const [success, setSuccess] = useState(false);
+    const [error, setError] = useState(null);
+
+    /* Detectar mañana guardada */
+    useEffect(() => {
+        const saved = localStorage.getItem(CONFIG.MORNING_KEY);
+        if (!saved) return;
+
+        const data = JSON.parse(saved);
+        const today = new Date().toISOString().split('T')[0];
+        if (data.date === today) {
+            setHasMorning(true);
+            setMorningData(data);
+            setUserName(data.userName);
+        } else {
+            localStorage.removeItem(CONFIG.MORNING_KEY);
+        }
+    }, []);
+
+    const processImages = async () => {
+        if (!userName.trim()) {
+            setError("Ingresa tu nombre");
+            return;
         }
 
-        function ImageUploadBox({ title, preview, onUpload, onClear }) {
-            return (
-                <div className="border-2 border-dashed border-gray-300 rounded-xl p-4 md:p-6 hover:border-blue-400 transition-colors">
-                    <div className="text-center">
-                        <h3 className="text-base md:text-lg font-semibold text-gray-700 mb-4">
-                            📸 {title}
-                        </h3>
-                        
-                        {!preview ? (
-                            <label className="cursor-pointer">
-                                <div className="flex flex-col items-center gap-3 py-8">
-                                    <p className="text-4xl md:text-5xl">⬆️</p>
-                                    <span className="text-xs md:text-sm text-gray-500">Click para subir imagen</span>
-                                </div>
-                                <input
-                                    type="file"
-                                    accept="image/*"
-                                    capture="environment"
-                                    onChange={(e) => onUpload(e.target.files[0])}
-                                    className="hidden"
-                                />
-                            </label>
-                        ) : (
-                            <div className="relative">
-                                <img src={preview} alt="Preview" className="w-full h-48 object-contain rounded-lg" />
-                                <button
-                                    onClick={onClear}
-                                    className="absolute top-2 right-2 bg-red-500 text-white px-3 py-2 rounded-full hover:bg-red-600 transition-colors"
-                                >
-                                    ❌
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                </div>
-            );
-        }
+        setProcessing(true);
+        setError(null);
 
-        function RecordTable({ record, onDelete }) {
-            return (
-                <div className="bg-gray-50 rounded-xl p-4 md:p-6 border border-gray-200">
-                    <div className="flex justify-between items-start mb-4">
-                        <div>
-                            <h3 className="text-lg md:text-xl font-bold text-gray-800">{record.userName}</h3>
-                            <p className="text-xs md:text-sm text-gray-500">
-                                {utils.formatDate(record.timestamp)}
-                            </p>
-                        </div>
-                        <button
-                            onClick={() => onDelete(record.id)}
-                            className="bg-red-500 text-white px-3 py-2 rounded-lg hover:bg-red-600 transition-colors text-sm"
-                        >
-                            🗑️
-                        </button>
-                    </div>
-                    
-                    <div className="overflow-x-auto">
-                        <table className="w-full border-collapse text-xs md:text-sm">
-                            <thead>
-                                <tr className="bg-gray-100">
-                                    <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Pos.</th>
-                                    <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Img 1</th>
-                                    <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Img 2</th>
-                                    <th className="border border-gray-300 px-2 md:px-3 py-2 text-left">Diferencia</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {record.results.map((row, idx) => (
-                                    <tr key={idx} className="hover:bg-gray-50">
-                                        <td className="border border-gray-300 px-2 md:px-3 py-2">{row.posicion}</td>
-                                        <td className="border border-gray-300 px-2 md:px-3 py-2">{row.imagen1}</td>
-                                        <td className="border border-gray-300 px-2 md:px-3 py-2">{row.imagen2}</td>
-                                        <td className="border border-gray-300 px-2 md:px-3 py-2 font-semibold">
-                                            {row.diferencia}
-                                        </td>
-                                    </tr>
-                                ))}
-                                <tr className="bg-blue-50 font-bold">
-                                    <td colSpan="3" className="border border-gray-300 px-2 md:px-3 py-2 text-right">
-                                        Total:
-                                    </td>
-                                    <td className="border border-gray-300 px-2 md:px-3 py-2">
-                                        {record.totalDifference}
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            );
-        }
+        const today = new Date().toISOString().split('T')[0];
 
-        // ==================== COMPONENTE PRINCIPAL ====================
-        function ImageOCRCalculator() {
-            const image1 = useImageUpload();
-            const image2 = useImageUpload();
-            const auth = useAuth();
-            
-            const [userName, setUserName] = useState('');
-            const [processing, setProcessing] = useState(false);
-            const [error, setError] = useState(null);
-            const [success, setSuccess] = useState(false);
-            const [allRecords, setAllRecords] = useState([]);
-            const [viewMode, setViewMode] = useState('submit');
-            const [loading, setLoading] = useState(false);
-            const [processingStatus, setProcessingStatus] = useState('');
-            const [showValidation, setShowValidation] = useState(false);
-            const [extractedNumbers1, setExtractedNumbers1] = useState([]);
-            const [extractedNumbers2, setExtractedNumbers2] = useState([]);
-            const [validatedNumbers1, setValidatedNumbers1] = useState('');
-            const [validatedNumbers2, setValidatedNumbers2] = useState('');
-            const [hasPendingMorning, setHasPendingMorning] = useState(false);
-            const [pendingMorningData, setPendingMorningData] = useState(null);
+        try {
+            /* MAÑANA */
+            if (!hasMorning) {
+                if (!image1) throw new Error("Sube la imagen de la mañana");
 
-            // Verificar si hay foto de la mañana pendiente al cargar
-            useEffect(() => {
-                const checkPending = async () => {
-                    const pending = await storage.getPendingMorning();
-                    if (pending) {
-                        setHasPendingMorning(true);
-                        setPendingMorningData(pending);
-                    }
-                };
-                checkPending();
-            }, []);
+                const nums = await ocrService.process(image1, "Mañana", setStatus);
+                const data = { date: today, userName, numbers: nums };
 
-            useEffect(() => {
-                if (viewMode === 'view' && auth.isAdmin) {
-                    loadRecords();
-                }
-            }, [viewMode, auth.isAdmin]);
+                localStorage.setItem(CONFIG.MORNING_KEY, JSON.stringify(data));
+                setHasMorning(true);
+                setMorningData(data);
+                setImage1(null);
 
-            const loadRecords = async () => {
-                setLoading(true);
-                try {
-                    const records = await recordService.loadAll();
-                    setAllRecords(records);
-                } catch (err) {
-                    console.error('Error al cargar registros:', err);
-                }
-                setLoading(false);
-            };
-
-            const processImages = async () => {
-                if (!userName.trim()) {
-                    setError("Por favor, ingresa tu nombre");
-                    return;
-                }
-                
-                // Si hay foto de mañana pendiente, solo procesar foto de tarde
-                if (hasPendingMorning) {
-                    if (!image2.image) {
-                        setError("Por favor, carga la imagen de la tarde");
-                        return;
-                    }
-
-                    setProcessing(true);
-                    setError(null);
-                    setSuccess(false);
-                    setProcessingStatus('Procesando imagen de la tarde...');
-
-                    try {
-                        const numbers2 = await ocrService.processImage(image2.preview, 2, setProcessingStatus);
-                        
-                        setProcessingStatus('');
-                        setExtractedNumbers1(pendingMorningData.numbers);
-                        setExtractedNumbers2(numbers2);
-                        setValidatedNumbers1(pendingMorningData.numbers.join(', '));
-                        setValidatedNumbers2(numbers2.join(', '));
-                        setShowValidation(true);
-                        setProcessing(false);
-                    } catch (err) {
-                        setError(err.message);
-                        setProcessingStatus('');
-                        setProcessing(false);
-                    }
-                } else {
-                    // Solo foto de mañana
-                    if (!image1.image) {
-                        setError("Por favor, carga la imagen de la mañana");
-                        return;
-                    }
-
-                    setProcessing(true);
-                    setError(null);
-                    setSuccess(false);
-                    setProcessingStatus('Procesando imagen de la mañana...');
-
-                    try {
-                        const numbers1 = await ocrService.processImage(image1.preview, 1, setProcessingStatus);
-                        
-                        setProcessingStatus('');
-                        setExtractedNumbers1(numbers1);
-                        setValidatedNumbers1(numbers1.join(', '));
-                        setShowValidation(true);
-                        setProcessing(false);
-                    } catch (err) {
-                        setError(err.message);
-                        setProcessingStatus('');
-                        setProcessing(false);
-                    }
-                }
-            };
-
-            const saveMorningPhoto = async () => {
-                try {
-                    const numbers1 = validatedNumbers1.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
-
-                    if (numbers1.length === 0) {
-                        setError("Debes ingresar al menos un número");
-                        return;
-                    }
-
-                    await storage.savePendingMorning(userName, image1.preview, numbers1);
-                    
-                    setSuccess(true);
-                    setShowValidation(false);
-                    setExtractedNumbers1([]);
-                    setValidatedNumbers1('');
-                    image1.clear();
-                    setUserName('');
-                    setHasPendingMorning(true);
-                    
-                    // Recargar datos pendientes
-                    const pending = await storage.getPendingMorning();
-                    setPendingMorningData(pending);
-                    
-                    setTimeout(() => setSuccess(false), 5000);
-                } catch (err) {
-                    setError(err.message);
-                }
-            };
-
-            const confirmAndSave = async () => {
-                try {
-                    const numbers1 = validatedNumbers1.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
-                    const numbers2 = validatedNumbers2.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
-
-                    if (numbers1.length === 0 || numbers2.length === 0) {
-                        setError("Debes ingresar al menos un número en cada imagen");
-                        return;
-                    }
-
-                    const calculations = recordService.calculateDifferences(numbers1, numbers2);
-                    const record = recordService.createRecord(
-                        hasPendingMorning ? pendingMorningData.userName : userName, 
-                        calculations
-                    );
-
-                    await recordService.save(record);
-                    
-                    // Limpiar foto de mañana pendiente
-                    if (hasPendingMorning) {
-                        await storage.clearPendingMorning();
-                        setHasPendingMorning(false);
-                        setPendingMorningData(null);
-                    }
-                    
-                    setSuccess(true);
-                    setShowValidation(false);
-                    setExtractedNumbers1([]);
-                    setExtractedNumbers2([]);
-                    setValidatedNumbers1('');
-                    setValidatedNumbers2('');
-                    image1.clear();
-                    image2.clear();
-                    setUserName('');
-                    
-                    setTimeout(() => setSuccess(false), 5000);
-                } catch (err) {
-                    setError(err.message);
-                }
-            };
-
-            const cancelValidation = () => {
-                setShowValidation(false);
-                setExtractedNumbers1([]);
-                setExtractedNumbers2([]);
-                setValidatedNumbers1('');
-                setValidatedNumbers2('');
-                setError(null);
-            };
-
-            const cancelMorningPhoto = async () => {
-                if (confirm('¿Estás seguro de cancelar la foto de la mañana? Tendrás que tomarla nuevamente.')) {
-                    await storage.clearPendingMorning();
-                    setHasPendingMorning(false);
-                    setPendingMorningData(null);
-                }
-            };
-
-            const handleDeleteRecord = async (recordId) => {
-                if (confirm('¿Estás seguro de eliminar este registro?')) {
-                    try {
-                        await recordService.delete(recordId);
-                        await loadRecords();
-                    } catch (err) {
-                        console.error('Error al eliminar:', err);
-                    }
-                }
-            };
-
-            const handleClearAll = async () => {
-                if (confirm('⚠️ ¿Estás seguro de eliminar TODOS los registros del día? Esta acción no se puede deshacer.')) {
-                    try {
-                        await recordService.deleteAll();
-                        setAllRecords([]);
-                    } catch (err) {
-                        console.error('Error al limpiar registros:', err);
-                    }
-                }
-            };
-
-            const handleAdminLogin = async () => {
-                const success = await auth.login();
-                if (success) {
-                    setViewMode('view');
-                }
-            };
-
-            const handleLogout = () => {
-                auth.logout();
-                setViewMode('submit');
-            };
-
-            // Pantalla de login
-            if (viewMode === 'view' && !auth.isAdmin) {
-                return (
-                    <LoginScreen
-                        passwordInput={auth.passwordInput}
-                        setPasswordInput={auth.setPasswordInput}
-                        passwordError={auth.passwordError}
-                        onLogin={handleAdminLogin}
-                        onBack={() => setViewMode('submit')}
-                    />
-                );
+                alert("☀️ Foto de la mañana guardada. Vuelve en la tarde.");
+                return;
             }
 
-            // Vista de administrador
-            if (viewMode === 'view') {
-                return (
-                    <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4 md:p-8">
-                        <div className="max-w-7xl mx-auto">
-                            <div className="bg-white rounded-2xl shadow-xl p-4 md:p-8">
-                                <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
-                                    <div>
-                                        <h1 className="text-2xl md:text-4xl font-bold text-gray-800 mb-2">Vista de Administrador</h1>
-                                        <p className="text-gray-600">Registros del día: {allRecords.length} personas</p>
-                                    </div>
-                                    <button
-                                        onClick={handleLogout}
-                                        className="bg-red-600 text-white px-6 py-3 rounded-lg hover:bg-red-700 transition-colors w-full md:w-auto"
-                                    >
-                                        🚪 Cerrar Sesión
-                                    </button>
-                                </div>
+            /* TARDE */
+            if (!image2) throw new Error("Sube la imagen de la tarde");
 
-                                <div className="flex flex-col md:flex-row gap-4 mb-6">
-                                    <button
-                                        onClick={() => excelService.exportRecords(allRecords)}
-                                        disabled={allRecords.length === 0}
-                                        className="bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
-                                    >
-                                        📥 Descargar Excel
-                                    </button>
-                                    
-                                    <button
-                                        onClick={loadRecords}
-                                        className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-colors"
-                                    >
-                                        🔄 Actualizar
-                                    </button>
+            const nums2 = await ocrService.process(image2, "Tarde", setStatus);
+            const results = recordService.calculate(morningData.numbers, nums2);
 
-                                    <button
-                                        onClick={handleClearAll}
-                                        disabled={allRecords.length === 0}
-                                        className="bg-red-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-red-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
-                                    >
-                                        🗑️ Limpiar Todos
-                                    </button>
-                                </div>
+            recordService.save({
+                id: Date.now(),
+                userName: morningData.userName,
+                timestamp: new Date().toISOString(),
+                results
+            });
 
-                                {loading ? (
-                                    <div className="text-center py-12">
-                                        <p className="text-gray-500">Cargando registros...</p>
-                                    </div>
-                                ) : allRecords.length === 0 ? (
-                                    <div className="text-center py-12">
-                                        <p className="text-6xl mb-4">👥</p>
-                                        <p className="text-gray-500">No hay registros todavía</p>
-                                    </div>
-                                ) : (
-                                    <div className="space-y-6">
-                                        {allRecords.map((record) => (
-                                            <RecordTable
-                                                key={record.id}
-                                                record={record}
-                                                onDelete={handleDeleteRecord}
-                                            />
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                );
-            }
-
-            // Vista de captura
-            return (
-                <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4 md:p-8">
-                    <div className="max-w-6xl mx-auto">
-                        <div className="bg-white rounded-2xl shadow-xl p-4 md:p-8">
-                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
-                                <div className="text-center md:text-left flex-1">
-                                    <h1 className="text-2xl md:text-4xl font-bold text-gray-800 mb-2">
-                                        Calculadora OCR de Imágenes
-                                    </h1>
-                                    <p className="text-sm md:text-base text-gray-600">
-                                        Sube tus dos imágenes con números y registra tu información
-                                    </p>
-                                </div>
-                                <button
-                                    onClick={() => setViewMode('view')}
-                                    className="bg-purple-600 text-white px-6 py-3 rounded-lg hover:bg-purple-700 transition-colors w-full md:w-auto"
-                                >
-                                    👁️ Ver Registros
-                                </button>
-                            </div>
-
-                            {/* Modal de Validación */}
-                            {showValidation && (
-                                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-                                    <div className="bg-white rounded-2xl shadow-2xl p-6 md:p-8 max-w-4xl w-full max-h-[90vh] overflow-y-auto">
-                                        <h2 className="text-2xl md:text-3xl font-bold text-gray-800 mb-4">
-                                            ✅ Valida los Números Extraídos
-                                        </h2>
-                                        <p className="text-gray-600 mb-6">
-                                            Revisa que los números sean correctos. Puedes editarlos si encuentras errores.
-                                        </p>
-
-                                        {/* Solo foto de mañana */}
-                                        {!hasPendingMorning && extractedNumbers2.length === 0 && (
-                                            <div className="space-y-4 mb-6">
-                                                <div className="bg-gray-100 rounded-lg p-4">
-                                                    <h3 className="font-semibold text-gray-700 mb-2">🌅 Imagen de la Mañana</h3>
-                                                    <img src={image1.preview} alt="Imagen 1" className="w-full h-48 object-contain rounded-lg mb-3" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                                        Números detectados (separa con comas)
-                                                    </label>
-                                                    <textarea
-                                                        value={validatedNumbers1}
-                                                        onChange={(e) => setValidatedNumbers1(e.target.value)}
-                                                        placeholder="Ej: 100, 200, 300"
-                                                        className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
-                                                        rows="4"
-                                                    />
-                                                    <p className="text-xs text-gray-500 mt-1">
-                                                        {validatedNumbers1.split(',').filter(n => n.trim()).length} números
-                                                    </p>
-                                                </div>
-                                            </div>
-                                        )}
-
-                                        {/* Ambas fotos */}
-                                        {extractedNumbers2.length > 0 && (
-                                            <div className="grid md:grid-cols-2 gap-6 mb-6">
-                                                {/* Imagen 1 */}
-                                                <div className="space-y-4">
-                                                    <div className="bg-gray-100 rounded-lg p-4">
-                                                        <h3 className="font-semibold text-gray-700 mb-2">🌅 Mañana</h3>
-                                                        <img 
-                                                            src={hasPendingMorning ? pendingMorningData.imageData : image1.preview} 
-                                                            alt="Imagen 1" 
-                                                            className="w-full h-40 object-contain rounded-lg mb-3" 
-                                                        />
-                                                    </div>
-                                                    <div>
-                                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                                            Números (separa con comas)
-                                                        </label>
-                                                        <textarea
-                                                            value={validatedNumbers1}
-                                                            onChange={(e) => setValidatedNumbers1(e.target.value)}
-                                                            placeholder="Ej: 100, 200, 300"
-                                                            className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
-                                                            rows="4"
-                                                            disabled={hasPendingMorning}
-                                                        />
-                                                        <p className="text-xs text-gray-500 mt-1">
-                                                            {validatedNumbers1.split(',').filter(n => n.trim()).length} números
-                                                        </p>
-                                                    </div>
-                                                </div>
-
-                                                {/* Imagen 2 */}
-                                                <div className="space-y-4">
-                                                    <div className="bg-gray-100 rounded-lg p-4">
-                                                        <h3 className="font-semibold text-gray-700 mb-2">🌆 Tarde</h3>
-                                                        <img src={image2.preview} alt="Imagen 2" className="w-full h-40 object-contain rounded-lg mb-3" />
-                                                    </div>
-                                                    <div>
-                                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                                            Números (separa con comas)
-                                                        </label>
-                                                        <textarea
-                                                            value={validatedNumbers2}
-                                                            onChange={(e) => setValidatedNumbers2(e.target.value)}
-                                                            placeholder="Ej: 50, 150, 250"
-                                                            className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
-                                                            rows="4"
-                                                        />
-                                                        <p className="text-xs text-gray-500 mt-1">
-                                                            {validatedNumbers2.split(',').filter(n => n.trim()).length} números
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        )}
-
-                                        {error && (
-                                            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg mb-4">
-                                                <p className="font-semibold text-sm">❌ {error}</p>
-                                            </div>
-                                        )}
-
-                                        <div className="bg-blue-50 border border-blue-200 text-blue-700 px-4 py-3 rounded-lg mb-6">
-                                            <p className="font-semibold text-sm">💡 Instrucciones:</p>
-                                            <ul className="text-xs mt-2 space-y-1">
-                                                <li>• Revisa que todos los números sean correctos</li>
-                                                <li>• Puedes agregar, quitar o corregir números</li>
-                                                <li>• Separa los números con comas: 100, 200, 300</li>
-                                                <li>• Los números deben estar en el mismo orden que aparecen en la imagen</li>
-                                            </ul>
-                                        </div>
-
-                                        <div className="flex flex-col md:flex-row gap-4">
-                                            <button
-                                                onClick={extractedNumbers2.length > 0 ? confirmAndSave : saveMorningPhoto}
-                                                className="flex-1 bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700 transition-colors"
-                                            >
-                                                {extractedNumbers2.length > 0 ? '✅ Confirmar y Guardar' : '💾 Guardar Foto de Mañana'}
-                                            </button>
-                                            <button
-                                                onClick={cancelValidation}
-                                                className="flex-1 bg-gray-300 text-gray-700 px-6 py-3 rounded-lg font-semibold hover:bg-gray-400 transition-colors"
-                                            >
-                                                ❌ Cancelar
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-
-                            <div className="mb-6">
-                                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                    Tu Nombre *
-                                </label>
-                                <input
-                                    type="text"
-                                    value={hasPendingMorning ? pendingMorningData.userName : userName}
-                                    onChange={(e) => setUserName(e.target.value)}
-                                    placeholder="Ingresa tu nombre"
-                                    disabled={hasPendingMorning}
-                                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base md:text-lg disabled:bg-gray-100"
-                                />
-                                {hasPendingMorning && (
-                                    <p className="text-xs text-blue-600 mt-1">
-                                        Ya tienes una foto de la mañana guardada
-                                    </p>
-                                )}
-                            </div>
-
-                            {hasPendingMorning && (
-                                <div className="bg-blue-50 border-2 border-blue-300 rounded-xl p-4 mb-6">
-                                    <div className="flex items-start justify-between">
-                                        <div className="flex-1">
-                                            <h3 className="font-semibold text-blue-800 mb-2 flex items-center gap-2">
-                                                🌅 Foto de la Mañana Guardada
-                                            </h3>
-                                            <p className="text-sm text-blue-700 mb-2">
-                                                Usuario: <strong>{pendingMorningData.userName}</strong>
-                                            </p>
-                                            <p className="text-xs text-blue-600">
-                                                Tomada: {new Date(pendingMorningData.timestamp).toLocaleString('es-ES')}
-                                            </p>
-                                            <p className="text-xs text-blue-600 mt-1">
-                                                {pendingMorningData.numbers.length} números registrados
-                                            </p>
-                                        </div>
-                                        <button
-                                            onClick={cancelMorningPhoto}
-                                            className="bg-red-500 text-white px-3 py-2 rounded-lg hover:bg-red-600 transition-colors text-sm"
-                                        >
-                                            🗑️ Eliminar
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-
-                            <div className="grid md:grid-cols-2 gap-6 mb-8">
-                                {!hasPendingMorning && (
-                                    <ImageUploadBox
-                                        title="Imagen de la Mañana 🌅"
-                                        preview={image1.preview}
-                                        onUpload={image1.handleUpload}
-                                        onClear={image1.clear}
-                                    />
-                                )}
-                                {hasPendingMorning && (
-                                    <div className="border-2 border-green-300 bg-green-50 rounded-xl p-4 md:p-6">
-                                        <div className="text-center">
-                                            <h3 className="text-base md:text-lg font-semibold text-green-700 mb-4">
-                                                ✅ Imagen de la Mañana (Guardada)
-                                            </h3>
-                                            <img 
-                                                src={pendingMorningData.imageData} 
-                                                alt="Foto de la mañana" 
-                                                className="w-full h-48 object-contain rounded-lg"
-                                            />
-                                        </div>
-                                    </div>
-                                )}
-                                <ImageUploadBox
-                                    title={`Imagen de la Tarde 🌆${!hasPendingMorning ? ' (Opcional por ahora)' : ''}`}
-                                    preview={image2.preview}
-                                    onUpload={image2.handleUpload}
-                                    onClear={image2.clear}
-                                />
-                            </div>
-
-                            {processing && processingStatus && (
-                                <div className="bg-blue-50 border border-blue-200 text-blue-700 px-6 py-4 rounded-xl mb-6">
-                                    <p className="font-semibold">⏳ {processingStatus}</p>
-                                    <p className="text-sm">Esto puede tardar unos segundos...</p>
-                                </div>
-                            )}
-
-                            <div className="flex justify-center mb-8">
-                                <button
-                                    onClick={processImages}
-                                    disabled={
-                                        !userName.trim() || 
-                                        processing || 
-                                        (hasPendingMorning ? !image2.image : !image1.image)
-                                    }
-                                    className="bg-blue-600 text-white px-6 md:px-8 py-3 md:py-4 rounded-xl font-semibold text-base md:text-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors shadow-lg w-full md:w-auto"
-                                >
-                                    {processing ? "⏳ Procesando..." : hasPendingMorning ? "🔍 Extraer Números de la Tarde" : "🔍 Extraer Números de la Mañana"}
-                                </button>
-                            </div>
-
-                            {error && (
-                                <div className="bg-red-50 border border-red-200 text-red-700 px-6 py-4 rounded-xl mb-6">
-                                    <p className="font-semibold">❌ Error:</p>
-                                    <p className="text-sm">{error}</p>
-                                </div>
-                            )}
-
-                            {success && (
-                                <div className="bg-green-50 border border-green-200 text-green-700 px-6 py-4 rounded-xl mb-6">
-                                    <p className="font-semibold">✅ Registro guardado exitosamente</p>
-                                    <p className="text-sm">Tu información ha sido almacenada correctamente</p>
-                                </div>
-                            )}
-
-                            <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 px-6 py-4 rounded-xl">
-                                <p className="font-semibold text-sm">💡 {hasPendingMorning ? 'Solo falta la foto de la tarde:' : 'Cómo funciona:'}</p>
-                                <ul className="text-xs md:text-sm mt-2 space-y-1">
-                                    {hasPendingMorning ? (
-                                        <>
-                                            <li>• Toma la foto de la tarde cuando llegue el momento</li>
-                                            <li>• Se comparará automáticamente con tu foto de la mañana</li>
-                                            <li>• Valida los números y confirma para guardar el registro completo</li>
-                                        </>
-                                    ) : (
-                                        <>
-                                            <li>• 🌅 <strong>En la mañana:</strong> Sube tu foto y guárdala</li>
-                                            <li>• 🌆 <strong>En la tarde:</strong> Regresa y sube la segunda foto</li>
-                                            <li>• ✅ El sistema calculará automáticamente las diferencias</li>
-                                            <li>• Asegúrate de que los números sean claros y legibles</li>
-                                        </>
-                                    )}
-                                </ul>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            );
+            localStorage.removeItem(CONFIG.MORNING_KEY);
+            setHasMorning(false);
+            setMorningData(null);
+            setImage2(null);
+            setUserName('');
+            setSuccess(true);
+        } catch (e) {
+            setError(e.message);
+        } finally {
+            setProcessing(false);
+            setStatus('');
         }
+    };
 
-        ReactDOM.render(<ImageOCRCalculator />, document.getElementById('root'));
-    </script>
+    return (
+        <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-8">
+            <div className="max-w-4xl mx-auto bg-white rounded-2xl shadow-xl p-8">
+
+                <h1 className="text-3xl font-bold mb-6">Calculadora OCR</h1>
+
+                <input
+                    className="w-full mb-6 p-3 border rounded-lg"
+                    placeholder="Tu nombre"
+                    value={userName}
+                    disabled={hasMorning}
+                    onChange={e => setUserName(e.target.value)}
+                />
+
+                {hasMorning && (
+                    <div className="bg-yellow-50 border border-yellow-300 p-4 rounded-xl mb-6">
+                        ☀️ Foto de la mañana guardada. Sube la de la tarde.
+                    </div>
+                )}
+
+                <div className="grid md:grid-cols-2 gap-6 mb-6">
+                    {!hasMorning && (
+                        <ImageUploadBox title="Imagen Mañana"
+                            preview={image1}
+                            onUpload={f => setImage1(URL.createObjectURL(f))}
+                            onClear={() => setImage1(null)}
+                        />
+                    )}
+
+                    {hasMorning && (
+                        <ImageUploadBox title="Imagen Tarde"
+                            preview={image2}
+                            onUpload={f => setImage2(URL.createObjectURL(f))}
+                            onClear={() => setImage2(null)}
+                        />
+                    )}
+                </div>
+
+                {status && <p className="mb-4">{status}</p>}
+
+                <button
+                    onClick={processImages}
+                    disabled={processing}
+                    className="bg-blue-600 text-white px-6 py-3 rounded-xl font-semibold w-full"
+                >
+                    {processing ? "Procesando..." : hasMorning ? "Procesar Tarde" : "Guardar Mañana"}
+                </button>
+
+                {error && <p className="text-red-600 mt-4">{error}</p>}
+                {success && <p className="text-green-600 mt-4">✅ Registro guardado</p>}
+
+            </div>
+        </div>
+    );
+}
+
+ReactDOM.render(<ImageOCRCalculator />, document.getElementById('root'));
+</script>
 </body>
 </html>
