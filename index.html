@@ -442,6 +442,11 @@
             const [viewMode, setViewMode] = useState('submit');
             const [loading, setLoading] = useState(false);
             const [processingStatus, setProcessingStatus] = useState('');
+            const [showValidation, setShowValidation] = useState(false);
+            const [extractedNumbers1, setExtractedNumbers1] = useState([]);
+            const [extractedNumbers2, setExtractedNumbers2] = useState([]);
+            const [validatedNumbers1, setValidatedNumbers1] = useState('');
+            const [validatedNumbers2, setValidatedNumbers2] = useState('');
 
             useEffect(() => {
                 if (viewMode === 'view' && auth.isAdmin) {
@@ -480,14 +485,42 @@
                     const numbers1 = await ocrService.processImage(image1.preview, 1, setProcessingStatus);
                     const numbers2 = await ocrService.processImage(image2.preview, 2, setProcessingStatus);
 
+                    setProcessingStatus('');
+                    
+                    // Guardar números extraídos y mostrar validación
+                    setExtractedNumbers1(numbers1);
+                    setExtractedNumbers2(numbers2);
+                    setValidatedNumbers1(numbers1.join(', '));
+                    setValidatedNumbers2(numbers2.join(', '));
+                    setShowValidation(true);
+                    setProcessing(false);
+                } catch (err) {
+                    setError(err.message);
+                    setProcessingStatus('');
+                    setProcessing(false);
+                }
+            };
+
+            const confirmAndSave = async () => {
+                try {
+                    // Parsear los números validados manualmente
+                    const numbers1 = validatedNumbers1.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
+                    const numbers2 = validatedNumbers2.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
+
                     if (numbers1.length === 0 && numbers2.length === 0) {
-                        throw new Error("No se encontraron números en ninguna imagen. Asegúrate de que las imágenes contengan números claros y legibles.");
+                        setError("Debes ingresar al menos un número en cada imagen");
+                        return;
                     }
 
-                    if (numbers1.length === 0) throw new Error("No se encontraron números en la Imagen 1");
-                    if (numbers2.length === 0) throw new Error("No se encontraron números en la Imagen 2");
+                    if (numbers1.length === 0) {
+                        setError("Debes ingresar al menos un número en la Imagen 1");
+                        return;
+                    }
 
-                    setProcessingStatus('Calculando diferencias...');
+                    if (numbers2.length === 0) {
+                        setError("Debes ingresar al menos un número en la Imagen 2");
+                        return;
+                    }
 
                     const calculations = recordService.calculateDifferences(numbers1, numbers2);
                     const record = recordService.createRecord(userName, calculations);
@@ -495,18 +528,28 @@
                     await recordService.save(record);
                     
                     setSuccess(true);
+                    setShowValidation(false);
+                    setExtractedNumbers1([]);
+                    setExtractedNumbers2([]);
+                    setValidatedNumbers1('');
+                    setValidatedNumbers2('');
                     image1.clear();
                     image2.clear();
                     setUserName('');
-                    setProcessingStatus('');
                     
                     setTimeout(() => setSuccess(false), 5000);
                 } catch (err) {
                     setError(err.message);
-                    setProcessingStatus('');
-                } finally {
-                    setProcessing(false);
                 }
+            };
+
+            const cancelValidation = () => {
+                setShowValidation(false);
+                setExtractedNumbers1([]);
+                setExtractedNumbers2([]);
+                setValidatedNumbers1('');
+                setValidatedNumbers2('');
+                setError(null);
             };
 
             const handleDeleteRecord = async (recordId) => {
@@ -648,6 +691,99 @@
                                 </button>
                             </div>
 
+                            {/* Modal de Validación */}
+                            {showValidation && (
+                                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+                                    <div className="bg-white rounded-2xl shadow-2xl p-6 md:p-8 max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+                                        <h2 className="text-2xl md:text-3xl font-bold text-gray-800 mb-4">
+                                            ✅ Valida los Números Extraídos
+                                        </h2>
+                                        <p className="text-gray-600 mb-6">
+                                            Revisa que los números sean correctos. Puedes editarlos si encuentras errores.
+                                        </p>
+
+                                        <div className="grid md:grid-cols-2 gap-6 mb-6">
+                                            {/* Imagen 1 con preview */}
+                                            <div className="space-y-4">
+                                                <div className="bg-gray-100 rounded-lg p-4">
+                                                    <h3 className="font-semibold text-gray-700 mb-2">📸 Imagen 1</h3>
+                                                    <img src={image1.preview} alt="Imagen 1" className="w-full h-40 object-contain rounded-lg mb-3" />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                                        Números detectados (separa con comas)
+                                                    </label>
+                                                    <textarea
+                                                        value={validatedNumbers1}
+                                                        onChange={(e) => setValidatedNumbers1(e.target.value)}
+                                                        placeholder="Ej: 100, 200, 300"
+                                                        className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
+                                                        rows="4"
+                                                    />
+                                                    <p className="text-xs text-gray-500 mt-1">
+                                                        {validatedNumbers1.split(',').filter(n => n.trim()).length} números
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            {/* Imagen 2 con preview */}
+                                            <div className="space-y-4">
+                                                <div className="bg-gray-100 rounded-lg p-4">
+                                                    <h3 className="font-semibold text-gray-700 mb-2">📸 Imagen 2</h3>
+                                                    <img src={image2.preview} alt="Imagen 2" className="w-full h-40 object-contain rounded-lg mb-3" />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                                        Números detectados (separa con comas)
+                                                    </label>
+                                                    <textarea
+                                                        value={validatedNumbers2}
+                                                        onChange={(e) => setValidatedNumbers2(e.target.value)}
+                                                        placeholder="Ej: 50, 150, 250"
+                                                        className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
+                                                        rows="4"
+                                                    />
+                                                    <p className="text-xs text-gray-500 mt-1">
+                                                        {validatedNumbers2.split(',').filter(n => n.trim()).length} números
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {error && (
+                                            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg mb-4">
+                                                <p className="font-semibold text-sm">❌ {error}</p>
+                                            </div>
+                                        )}
+
+                                        <div className="bg-blue-50 border border-blue-200 text-blue-700 px-4 py-3 rounded-lg mb-6">
+                                            <p className="font-semibold text-sm">💡 Instrucciones:</p>
+                                            <ul className="text-xs mt-2 space-y-1">
+                                                <li>• Revisa que todos los números sean correctos</li>
+                                                <li>• Puedes agregar, quitar o corregir números</li>
+                                                <li>• Separa los números con comas: 100, 200, 300</li>
+                                                <li>• Los números deben estar en el mismo orden que aparecen en la imagen</li>
+                                            </ul>
+                                        </div>
+
+                                        <div className="flex flex-col md:flex-row gap-4">
+                                            <button
+                                                onClick={confirmAndSave}
+                                                className="flex-1 bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700 transition-colors"
+                                            >
+                                                ✅ Confirmar y Guardar
+                                            </button>
+                                            <button
+                                                onClick={cancelValidation}
+                                                className="flex-1 bg-gray-300 text-gray-700 px-6 py-3 rounded-lg font-semibold hover:bg-gray-400 transition-colors"
+                                            >
+                                                ❌ Cancelar
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="mb-6">
                                 <label className="block text-sm font-semibold text-gray-700 mb-2">
                                     Tu Nombre *
@@ -689,7 +825,7 @@
                                     disabled={!image1.image || !image2.image || !userName.trim() || processing}
                                     className="bg-blue-600 text-white px-6 md:px-8 py-3 md:py-4 rounded-xl font-semibold text-base md:text-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors shadow-lg w-full md:w-auto"
                                 >
-                                    {processing ? "⏳ Procesando..." : "🚀 Registrar Información"}
+                                    {processing ? "⏳ Procesando..." : "🔍 Extraer Números"}
                                 </button>
                             </div>
 
