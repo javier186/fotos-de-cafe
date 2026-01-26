@@ -97,6 +97,26 @@
                     }
                 }
                 return { keys, prefix, shared };
+            },
+
+            // Funciones para manejar registros pendientes
+            async savePendingMorning(userName, imageData, numbers) {
+                const pending = {
+                    userName,
+                    imageData,
+                    numbers,
+                    timestamp: new Date().toISOString()
+                };
+                localStorage.setItem('pending_morning', JSON.stringify(pending));
+            },
+
+            async getPendingMorning() {
+                const data = localStorage.getItem('pending_morning');
+                return data ? JSON.parse(data) : null;
+            },
+
+            async clearPendingMorning() {
+                localStorage.removeItem('pending_morning');
             }
         };
 
@@ -447,6 +467,20 @@
             const [extractedNumbers2, setExtractedNumbers2] = useState([]);
             const [validatedNumbers1, setValidatedNumbers1] = useState('');
             const [validatedNumbers2, setValidatedNumbers2] = useState('');
+            const [hasPendingMorning, setHasPendingMorning] = useState(false);
+            const [pendingMorningData, setPendingMorningData] = useState(null);
+
+            // Verificar si hay foto de la mañana pendiente al cargar
+            useEffect(() => {
+                const checkPending = async () => {
+                    const pending = await storage.getPendingMorning();
+                    if (pending) {
+                        setHasPendingMorning(true);
+                        setPendingMorningData(pending);
+                    }
+                };
+                checkPending();
+            }, []);
 
             useEffect(() => {
                 if (viewMode === 'view' && auth.isAdmin) {
@@ -471,61 +505,114 @@
                     return;
                 }
                 
-                if (!image1.image || !image2.image) {
-                    setError("Por favor, carga ambas imágenes");
-                    return;
+                // Si hay foto de mañana pendiente, solo procesar foto de tarde
+                if (hasPendingMorning) {
+                    if (!image2.image) {
+                        setError("Por favor, carga la imagen de la tarde");
+                        return;
+                    }
+
+                    setProcessing(true);
+                    setError(null);
+                    setSuccess(false);
+                    setProcessingStatus('Procesando imagen de la tarde...');
+
+                    try {
+                        const numbers2 = await ocrService.processImage(image2.preview, 2, setProcessingStatus);
+                        
+                        setProcessingStatus('');
+                        setExtractedNumbers1(pendingMorningData.numbers);
+                        setExtractedNumbers2(numbers2);
+                        setValidatedNumbers1(pendingMorningData.numbers.join(', '));
+                        setValidatedNumbers2(numbers2.join(', '));
+                        setShowValidation(true);
+                        setProcessing(false);
+                    } catch (err) {
+                        setError(err.message);
+                        setProcessingStatus('');
+                        setProcessing(false);
+                    }
+                } else {
+                    // Solo foto de mañana
+                    if (!image1.image) {
+                        setError("Por favor, carga la imagen de la mañana");
+                        return;
+                    }
+
+                    setProcessing(true);
+                    setError(null);
+                    setSuccess(false);
+                    setProcessingStatus('Procesando imagen de la mañana...');
+
+                    try {
+                        const numbers1 = await ocrService.processImage(image1.preview, 1, setProcessingStatus);
+                        
+                        setProcessingStatus('');
+                        setExtractedNumbers1(numbers1);
+                        setValidatedNumbers1(numbers1.join(', '));
+                        setShowValidation(true);
+                        setProcessing(false);
+                    } catch (err) {
+                        setError(err.message);
+                        setProcessingStatus('');
+                        setProcessing(false);
+                    }
                 }
+            };
 
-                setProcessing(true);
-                setError(null);
-                setSuccess(false);
-                setProcessingStatus('Iniciando...');
-
+            const saveMorningPhoto = async () => {
                 try {
-                    const numbers1 = await ocrService.processImage(image1.preview, 1, setProcessingStatus);
-                    const numbers2 = await ocrService.processImage(image2.preview, 2, setProcessingStatus);
+                    const numbers1 = validatedNumbers1.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
 
-                    setProcessingStatus('');
+                    if (numbers1.length === 0) {
+                        setError("Debes ingresar al menos un número");
+                        return;
+                    }
+
+                    await storage.savePendingMorning(userName, image1.preview, numbers1);
                     
-                    // Guardar números extraídos y mostrar validación
-                    setExtractedNumbers1(numbers1);
-                    setExtractedNumbers2(numbers2);
-                    setValidatedNumbers1(numbers1.join(', '));
-                    setValidatedNumbers2(numbers2.join(', '));
-                    setShowValidation(true);
-                    setProcessing(false);
+                    setSuccess(true);
+                    setShowValidation(false);
+                    setExtractedNumbers1([]);
+                    setValidatedNumbers1('');
+                    image1.clear();
+                    setUserName('');
+                    setHasPendingMorning(true);
+                    
+                    // Recargar datos pendientes
+                    const pending = await storage.getPendingMorning();
+                    setPendingMorningData(pending);
+                    
+                    setTimeout(() => setSuccess(false), 5000);
                 } catch (err) {
                     setError(err.message);
-                    setProcessingStatus('');
-                    setProcessing(false);
                 }
             };
 
             const confirmAndSave = async () => {
                 try {
-                    // Parsear los números validados manualmente
                     const numbers1 = validatedNumbers1.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
                     const numbers2 = validatedNumbers2.split(',').map(n => parseFloat(n.trim())).filter(n => !isNaN(n));
 
-                    if (numbers1.length === 0 && numbers2.length === 0) {
+                    if (numbers1.length === 0 || numbers2.length === 0) {
                         setError("Debes ingresar al menos un número en cada imagen");
                         return;
                     }
 
-                    if (numbers1.length === 0) {
-                        setError("Debes ingresar al menos un número en la Imagen 1");
-                        return;
-                    }
-
-                    if (numbers2.length === 0) {
-                        setError("Debes ingresar al menos un número en la Imagen 2");
-                        return;
-                    }
-
                     const calculations = recordService.calculateDifferences(numbers1, numbers2);
-                    const record = recordService.createRecord(userName, calculations);
+                    const record = recordService.createRecord(
+                        hasPendingMorning ? pendingMorningData.userName : userName, 
+                        calculations
+                    );
 
                     await recordService.save(record);
+                    
+                    // Limpiar foto de mañana pendiente
+                    if (hasPendingMorning) {
+                        await storage.clearPendingMorning();
+                        setHasPendingMorning(false);
+                        setPendingMorningData(null);
+                    }
                     
                     setSuccess(true);
                     setShowValidation(false);
@@ -550,6 +637,14 @@
                 setValidatedNumbers1('');
                 setValidatedNumbers2('');
                 setError(null);
+            };
+
+            const cancelMorningPhoto = async () => {
+                if (confirm('¿Estás seguro de cancelar la foto de la mañana? Tendrás que tomarla nuevamente.')) {
+                    await storage.clearPendingMorning();
+                    setHasPendingMorning(false);
+                    setPendingMorningData(null);
+                }
             };
 
             const handleDeleteRecord = async (recordId) => {
@@ -702,12 +797,12 @@
                                             Revisa que los números sean correctos. Puedes editarlos si encuentras errores.
                                         </p>
 
-                                        <div className="grid md:grid-cols-2 gap-6 mb-6">
-                                            {/* Imagen 1 con preview */}
-                                            <div className="space-y-4">
+                                        {/* Solo foto de mañana */}
+                                        {!hasPendingMorning && extractedNumbers2.length === 0 && (
+                                            <div className="space-y-4 mb-6">
                                                 <div className="bg-gray-100 rounded-lg p-4">
-                                                    <h3 className="font-semibold text-gray-700 mb-2">📸 Imagen 1</h3>
-                                                    <img src={image1.preview} alt="Imagen 1" className="w-full h-40 object-contain rounded-lg mb-3" />
+                                                    <h3 className="font-semibold text-gray-700 mb-2">🌅 Imagen de la Mañana</h3>
+                                                    <img src={image1.preview} alt="Imagen 1" className="w-full h-48 object-contain rounded-lg mb-3" />
                                                 </div>
                                                 <div>
                                                     <label className="block text-sm font-semibold text-gray-700 mb-2">
@@ -725,30 +820,63 @@
                                                     </p>
                                                 </div>
                                             </div>
+                                        )}
 
-                                            {/* Imagen 2 con preview */}
-                                            <div className="space-y-4">
-                                                <div className="bg-gray-100 rounded-lg p-4">
-                                                    <h3 className="font-semibold text-gray-700 mb-2">📸 Imagen 2</h3>
-                                                    <img src={image2.preview} alt="Imagen 2" className="w-full h-40 object-contain rounded-lg mb-3" />
+                                        {/* Ambas fotos */}
+                                        {extractedNumbers2.length > 0 && (
+                                            <div className="grid md:grid-cols-2 gap-6 mb-6">
+                                                {/* Imagen 1 */}
+                                                <div className="space-y-4">
+                                                    <div className="bg-gray-100 rounded-lg p-4">
+                                                        <h3 className="font-semibold text-gray-700 mb-2">🌅 Mañana</h3>
+                                                        <img 
+                                                            src={hasPendingMorning ? pendingMorningData.imageData : image1.preview} 
+                                                            alt="Imagen 1" 
+                                                            className="w-full h-40 object-contain rounded-lg mb-3" 
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                                            Números (separa con comas)
+                                                        </label>
+                                                        <textarea
+                                                            value={validatedNumbers1}
+                                                            onChange={(e) => setValidatedNumbers1(e.target.value)}
+                                                            placeholder="Ej: 100, 200, 300"
+                                                            className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
+                                                            rows="4"
+                                                            disabled={hasPendingMorning}
+                                                        />
+                                                        <p className="text-xs text-gray-500 mt-1">
+                                                            {validatedNumbers1.split(',').filter(n => n.trim()).length} números
+                                                        </p>
+                                                    </div>
                                                 </div>
-                                                <div>
-                                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                                        Números detectados (separa con comas)
-                                                    </label>
-                                                    <textarea
-                                                        value={validatedNumbers2}
-                                                        onChange={(e) => setValidatedNumbers2(e.target.value)}
-                                                        placeholder="Ej: 50, 150, 250"
-                                                        className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
-                                                        rows="4"
-                                                    />
-                                                    <p className="text-xs text-gray-500 mt-1">
-                                                        {validatedNumbers2.split(',').filter(n => n.trim()).length} números
-                                                    </p>
+
+                                                {/* Imagen 2 */}
+                                                <div className="space-y-4">
+                                                    <div className="bg-gray-100 rounded-lg p-4">
+                                                        <h3 className="font-semibold text-gray-700 mb-2">🌆 Tarde</h3>
+                                                        <img src={image2.preview} alt="Imagen 2" className="w-full h-40 object-contain rounded-lg mb-3" />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                                            Números (separa con comas)
+                                                        </label>
+                                                        <textarea
+                                                            value={validatedNumbers2}
+                                                            onChange={(e) => setValidatedNumbers2(e.target.value)}
+                                                            placeholder="Ej: 50, 150, 250"
+                                                            className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base resize-none"
+                                                            rows="4"
+                                                        />
+                                                        <p className="text-xs text-gray-500 mt-1">
+                                                            {validatedNumbers2.split(',').filter(n => n.trim()).length} números
+                                                        </p>
+                                                    </div>
                                                 </div>
                                             </div>
-                                        </div>
+                                        )}
 
                                         {error && (
                                             <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg mb-4">
@@ -768,10 +896,10 @@
 
                                         <div className="flex flex-col md:flex-row gap-4">
                                             <button
-                                                onClick={confirmAndSave}
+                                                onClick={extractedNumbers2.length > 0 ? confirmAndSave : saveMorningPhoto}
                                                 className="flex-1 bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700 transition-colors"
                                             >
-                                                ✅ Confirmar y Guardar
+                                                {extractedNumbers2.length > 0 ? '✅ Confirmar y Guardar' : '💾 Guardar Foto de Mañana'}
                                             </button>
                                             <button
                                                 onClick={cancelValidation}
@@ -790,22 +918,71 @@
                                 </label>
                                 <input
                                     type="text"
-                                    value={userName}
+                                    value={hasPendingMorning ? pendingMorningData.userName : userName}
                                     onChange={(e) => setUserName(e.target.value)}
                                     placeholder="Ingresa tu nombre"
-                                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base md:text-lg"
+                                    disabled={hasPendingMorning}
+                                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-base md:text-lg disabled:bg-gray-100"
                                 />
+                                {hasPendingMorning && (
+                                    <p className="text-xs text-blue-600 mt-1">
+                                        Ya tienes una foto de la mañana guardada
+                                    </p>
+                                )}
                             </div>
 
+                            {hasPendingMorning && (
+                                <div className="bg-blue-50 border-2 border-blue-300 rounded-xl p-4 mb-6">
+                                    <div className="flex items-start justify-between">
+                                        <div className="flex-1">
+                                            <h3 className="font-semibold text-blue-800 mb-2 flex items-center gap-2">
+                                                🌅 Foto de la Mañana Guardada
+                                            </h3>
+                                            <p className="text-sm text-blue-700 mb-2">
+                                                Usuario: <strong>{pendingMorningData.userName}</strong>
+                                            </p>
+                                            <p className="text-xs text-blue-600">
+                                                Tomada: {new Date(pendingMorningData.timestamp).toLocaleString('es-ES')}
+                                            </p>
+                                            <p className="text-xs text-blue-600 mt-1">
+                                                {pendingMorningData.numbers.length} números registrados
+                                            </p>
+                                        </div>
+                                        <button
+                                            onClick={cancelMorningPhoto}
+                                            className="bg-red-500 text-white px-3 py-2 rounded-lg hover:bg-red-600 transition-colors text-sm"
+                                        >
+                                            🗑️ Eliminar
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="grid md:grid-cols-2 gap-6 mb-8">
+                                {!hasPendingMorning && (
+                                    <ImageUploadBox
+                                        title="Imagen de la Mañana 🌅"
+                                        preview={image1.preview}
+                                        onUpload={image1.handleUpload}
+                                        onClear={image1.clear}
+                                    />
+                                )}
+                                {hasPendingMorning && (
+                                    <div className="border-2 border-green-300 bg-green-50 rounded-xl p-4 md:p-6">
+                                        <div className="text-center">
+                                            <h3 className="text-base md:text-lg font-semibold text-green-700 mb-4">
+                                                ✅ Imagen de la Mañana (Guardada)
+                                            </h3>
+                                            <img 
+                                                src={pendingMorningData.imageData} 
+                                                alt="Foto de la mañana" 
+                                                className="w-full h-48 object-contain rounded-lg"
+                                            />
+                                        </div>
+                                    </div>
+                                )}
                                 <ImageUploadBox
-                                    title="Imagen 1 (Minuendo)"
-                                    preview={image1.preview}
-                                    onUpload={image1.handleUpload}
-                                    onClear={image1.clear}
-                                />
-                                <ImageUploadBox
-                                    title="Imagen 2 (Sustraendo)"
+                                    title={`Imagen de la Tarde 🌆${!hasPendingMorning ? ' (Opcional por ahora)' : ''}`}
                                     preview={image2.preview}
                                     onUpload={image2.handleUpload}
                                     onClear={image2.clear}
@@ -822,10 +999,14 @@
                             <div className="flex justify-center mb-8">
                                 <button
                                     onClick={processImages}
-                                    disabled={!image1.image || !image2.image || !userName.trim() || processing}
+                                    disabled={
+                                        !userName.trim() || 
+                                        processing || 
+                                        (hasPendingMorning ? !image2.image : !image1.image)
+                                    }
                                     className="bg-blue-600 text-white px-6 md:px-8 py-3 md:py-4 rounded-xl font-semibold text-base md:text-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors shadow-lg w-full md:w-auto"
                                 >
-                                    {processing ? "⏳ Procesando..." : "🔍 Extraer Números"}
+                                    {processing ? "⏳ Procesando..." : hasPendingMorning ? "🔍 Extraer Números de la Tarde" : "🔍 Extraer Números de la Mañana"}
                                 </button>
                             </div>
 
@@ -844,12 +1025,22 @@
                             )}
 
                             <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 px-6 py-4 rounded-xl">
-                                <p className="font-semibold text-sm">💡 Consejos para mejores resultados:</p>
+                                <p className="font-semibold text-sm">💡 {hasPendingMorning ? 'Solo falta la foto de la tarde:' : 'Cómo funciona:'}</p>
                                 <ul className="text-xs md:text-sm mt-2 space-y-1">
-                                    <li>• Asegúrate de que los números sean claros y legibles</li>
-                                    <li>• Usa buena iluminación al tomar las fotos</li>
-                                    <li>• Evita sombras sobre los números</li>
-                                    <li>• La imagen puede tardar 5-10 segundos en procesarse</li>
+                                    {hasPendingMorning ? (
+                                        <>
+                                            <li>• Toma la foto de la tarde cuando llegue el momento</li>
+                                            <li>• Se comparará automáticamente con tu foto de la mañana</li>
+                                            <li>• Valida los números y confirma para guardar el registro completo</li>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <li>• 🌅 <strong>En la mañana:</strong> Sube tu foto y guárdala</li>
+                                            <li>• 🌆 <strong>En la tarde:</strong> Regresa y sube la segunda foto</li>
+                                            <li>• ✅ El sistema calculará automáticamente las diferencias</li>
+                                            <li>• Asegúrate de que los números sean claros y legibles</li>
+                                        </>
+                                    )}
                                 </ul>
                             </div>
                         </div>
